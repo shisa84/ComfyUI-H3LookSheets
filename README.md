@@ -50,6 +50,22 @@ rendered move, lay them out as one sheet.
 >   SeedVR2. It upscales the whole video right after H3 Face Refine (saved as
 >   a video), before **Select Frames**. **Needs ComfyUI v0.45.0 or later**
 >   — see [Requirements](#requirements).
+>
+> **v1.4**:
+> - **2 Stage Sampling + Upscale** (MiniMax H3) gets a `turbo` toggle for the first pass.
+>   On: turbo LoRA (as in v1.3). Off: no LoRA, 20 steps. A separate
+>   `upscale + pass 2` toggle turns the latent upscale and the second pass on
+>   or off.
+> - **H3 Face Refine** gets its own `turbo` toggle. On: turbo LoRA,
+>   `steps (turbo)` (8). Off: no LoRA, `steps (no turbo)` (20).
+> - New node **Face Size Fade**, wired inside **H3 Face Refine**: the refined
+>   face is only pasted where the face is small in the frame; close-ups keep
+>   the face H3 rendered. Works the same with turbo on or off.
+> - One workflow per model, replacing the v1.3 ones:
+>   `ComfyUI-H3LookSheets-MiniMax-H3-Turbo8Steps-or-20Steps.json` and the new
+>   `ComfyUI-H3LookSheets-Singularity-v1.3.json`.
+> - RelayVSR and SeedVR2 are now in the same workflow: pick one, or none, with
+>   the **Upscale: RelayVSR, SeedVR2 or none** toggles in **Settings**.
 
 📺 [Demo videos](https://www.youtube.com/playlist?list=PLR0q7a2fnl5w)
 
@@ -92,11 +108,11 @@ rendered move, lay them out as one sheet.
 
 ## The pipeline, node by node
 
-As wired in `example_workflows/ComfyUI-H3LookSheets-2StageSamplingUpscaleSeedVR2.json`
-(`...RelayVSR.json` only differs at step 8).
+As wired in `example_workflows/ComfyUI-H3LookSheets-MiniMax-H3-Turbo8Steps-or-20Steps.json`
+(`ComfyUI-H3LookSheets-Singularity-v1.3.json` only differs at step 5).
 Steps 1–4, 7, 9 and 10 are this pack. Step 5 is core ComfyUI/MiniMax H3 (plus
-a latent upscaler pack), steps 6 and 8 are optional post-processing from
-other packs. The workflow's **Note: Model Links** lists every model and
+H3-Optimizations on the second pass), steps 6 and 8 are optional post-processing from
+other packs (step 6 with this pack's **Face Size Fade** inside). The workflow's **Note: Model Links** lists every model and
 custom node used.
 
 1. **Load the reference photos** (`LoadImage` — the person, usually one
@@ -115,27 +131,47 @@ custom node used.
 5. **Generate**: `prompt` and the 9 `ref_image_N` go into the **2 Stage
    Sampling + Upscale** subgraph — `MiniMaxH3ReferenceToVideo` (its
    `ref_image_size` set by **Ref Image Size**), a first pass at low
-   resolution, `MinimaxH3LatentUpscaler3D`, a second pass, VAE decode → the
-   decoded frames (also saved as a video).
+   resolution, the core `MiniMaxH3LatentUpscaleWithModel` (final size = first
+   pass × **Upscale multiplier**), a second pass with sparse attention + memory
+   optimization, VAE decode → the
+   decoded frames (also saved as a video). Two separate toggles:
+   - `turbo` only changes the first pass: turbo LoRA when on, 20 steps
+     without the LoRA when off.
+   - `upscale + pass 2` turns the latent upscale and the second pass on or
+     off, whatever `turbo` is set to. Off: the first pass is the final result,
+     at the **Resolution - 1st Stage** size (with `turbo` on it then runs the
+     full 8 steps).
+
+   In the Singularity workflow this subgraph is **Singularity v1.3 Sampling +
+   Upscale**: 6 steps with the Pika flex LoRA, the same latent upscale, then 1
+   step with the DMD turbo LoRA. Both LoRAs are part of the recipe, so there is
+   no `turbo` toggle; `upscale + pass 2` works the same way.
 6. **Refine the face** (optional): the **H3 Face Refine** subgraph
    ([ComfyUI-H3-FaceRefine](https://github.com/Carasibana/ComfyUI-H3-FaceRefine))
-   re-renders the face on every frame → refined frames (also saved as a
-   video).
+   re-renders the face on every frame, and **Face Size Fade** decides, frame
+   by frame, how much of it is pasted back: all of it on small faces, none on
+   close-ups → refined frames (also saved as a video). Its `turbo` toggle
+   picks 8 steps with the turbo LoRA or 20 steps without.
 7. **Pick the keepers**: the frames go into **Select Frames**, with
    `shot_count` from step 4 for the `per_shot` scope → `frames` (saved).
-8. **Upscale** (optional): `frames`, turned into an image list, go through
-   the **Upscale Image (SeedVR2 7B Int8)** subgraph (core SeedVR2 nodes) →
-   upscaled frames (saved). The RelayVSR workflow moves the upscale between
-   steps 6 and 7: the whole refined video goes through the **Upscale Image
-   (RelayVSR x2)** subgraph (core RelayVSR nodes, fixed 2× upscale) → upscaled
-   frames (also saved as a video), and **Select Frames** picks from those.
-9. **Choose the images**: the upscaled frames go into **Datasheet Images**,
+8. **Upscale** (optional): pick one with the **Upscale: RelayVSR, SeedVR2 or
+   none** toggles in **Settings** (enabling one disables the other, both off =
+   none). This is separate from the latent upscale of step 5.
+   - **SeedVR2**: only the selected `frames`, after step 7, go through the
+     **Upscale Image (SeedVR2 7B Int8)** subgraph (core SeedVR2 nodes) →
+     images (saved). Its multiplier is set to 1, which keeps the size; raise it
+     for bigger images.
+   - **RelayVSR**: the whole video, between steps 6 and 7, goes through the
+     **Upscale Image (RelayVSR x2)** subgraph (core RelayVSR nodes, fixed 2×
+     upscale) → upscaled frames (also saved as a video), and **Select Frames**
+     picks from those.
+9. **Choose the images**: the resulting images go into **Datasheet Images**,
    where each one can be switched on/off and more can be added by hand →
    `images`.
 10. **Lay them out**: `images` goes into **Datasheet Settings** → `sheet`
     (IMAGE), the finished contact sheet, saved under `h3looksheet/datasheet`.
 
-`...SeedVR2.json`:
+With **SeedVR2**, or no upscaler:
 
 ```
 LoadImage (person) ─► Describe Reference (target=person) ─► description ──────┐
@@ -169,7 +205,7 @@ LoadImage (outfit) ×N ─► Describe Reference (target=outfit) ─► descript
                       Datasheet Settings ─► sheet (IMAGE)
 ```
 
-`...RelayVSR.json` (same up to step 5, the upscale moves before Select Frames):
+With **RelayVSR** (same up to step 5, the upscale moves before Select Frames):
 
 ```
        2 Stage Sampling + Upscale ...                                   │ shot_count
@@ -202,6 +238,7 @@ LoadImage (outfit) ×N ─► Describe Reference (target=outfit) ─► descript
 | **Image Aggregator (H3 Look Sheet)** | `H3LookSheets` | Routes the person and outfit images into `MiniMaxH3ReferenceToVideo`'s 9 `ref_image` slots (`H3ImageAggregator`) |
 | **Prompt View (H3 Look Sheet)** | `H3LookSheets` | Colorized read-only preview of a prompt, with a copy button and an edit-a-copy override (`H3LookSheetsPromptView`) |
 | **Ref Image Size (match/max)** | `H3LookSheets` | A `match`/`max` picker for `MiniMaxH3ReferenceToVideo`'s `ref_image_size`, output as a real combo so it survives a Set/Get pair (`H3LookSheetsRefImageSize`) |
+| **Face Size Fade (H3 Look Sheet)** | `H3LookSheets` | In H3 Face Refine, pastes the refined face only where the face is small; close-ups keep the original (`H3LookSheetsFaceSizeFade`) |
 | **Select Frames (H3 Look Sheet)** | `H3LookSheets` | Picks reference frames out of the rendered take (`H3LookSheetsSelectFrames`) |
 | **Datasheet Images (H3 Look Sheet)** | `H3LookSheets` | Chooses which images go into the datasheet, from the flow and/or added by hand (`H3LookSheetsDatasheetImages`) |
 | **Datasheet Settings (H3 Look Sheet)** | `H3LookSheets` | Lays the picked frames out as one contact-sheet image (`H3LookSheetsDatasheetSettings`) |
@@ -353,6 +390,37 @@ this node can.
 
 ---
 
+### Face Size Fade (H3 Look Sheet)
+
+Goes between **H3 Face Track Crop** and **H3 Face Stitch**
+([ComfyUI-H3-FaceRefine](https://github.com/Carasibana/ComfyUI-H3-FaceRefine)),
+inside the **H3 Face Refine** subgraph. Face Refine helps small, distant
+faces; on a close-up it only adds wrinkles and age. This node measures the
+face on every frame and sets how much of the refined face is pasted back:
+
+| Face height | Pasted |
+|---|---|
+| up to `full_fix_below_percent` of the video height | all of the refined face |
+| between the two settings | a gradual mix |
+| from `no_fix_above_percent` of the video height | nothing: the original face is kept |
+
+The sizes are a % of the height of the video that goes into Face Refine, so
+the same values work at any resolution and with `turbo` on or off.
+
+| Input | Notes |
+|---|---|
+| `transform` | From **H3 Face Track Crop** |
+| `full_fix_below_percent` | Default 10 |
+| `no_fix_above_percent` | Default 17 |
+
+| Output | Notes |
+|---|---|
+| `transform` | To **H3 Face Stitch** (its `undetected_frames` must stay on `fade_out`) |
+| `refine` | `false` when no frame gets any of the refined face |
+| `report` | Face size range, the two thresholds in pixels, and how many frames got the full fix, a mix, the original face, or had no face |
+
+---
+
 ### Select Frames (H3 Look Sheet)
 
 Picks reference frames out of the rendered take, via a fixed three-tier
@@ -486,11 +554,11 @@ workflow's post-processing needs more models and custom nodes (latent
 upscaler, H3 Face Refine, SeedVR2 or RelayVSR, KJNodes, Impact Pack…): its **Note: Model
 Links** lists them all with download links.
 
-**ComfyUI**: the RelayVSR workflow needs ComfyUI **v0.45.0** or later. Its
+**ComfyUI**: the RelayVSR upscale needs ComfyUI **v0.45.0** or later. Its
 `RelayVSRConditioning` and `VSR Decode` nodes are core ComfyUI nodes, first
 released in v0.45.0 (2026-11-10), which ships comfyui-frontend-package 1.58.5
 and comfy-kitchen 0.2.41. On v0.44.0 or older the RelayVSR subgraph shows
-missing nodes: update ComfyUI, no custom node to install. The SeedVR2 workflow
+missing nodes: update ComfyUI, no custom node to install. The SeedVR2 upscale
 runs on v0.44.0.
 
 **Python**: nothing outside what ComfyUI already ships (`torch`, `numpy`,
@@ -522,8 +590,8 @@ Load a graph from `example_workflows/` (canvas format, drag onto the canvas):
 
 | Workflow | What it is |
 |---|---|
-| `ComfyUI-H3LookSheets-2StageSamplingUpscaleSeedVR2.json` | The complete pipeline: describe, prompt, 2-stage sampling + latent upscale, Select Frames, H3 Face Refine, SeedVR2 upscale, datasheet. Its **Note: Model Links** lists every model and custom node it needs |
-| `ComfyUI-H3LookSheets-2StageSamplingUpscaleRelayVSR.json` | Same pipeline with a RelayVSR x2 upscale of the whole video (after H3 Face Refine, before Select Frames) instead of SeedVR2. **Needs ComfyUI v0.45.0+** (see [Requirements](#requirements)) |
+| `ComfyUI-H3LookSheets-MiniMax-H3-Turbo8Steps-or-20Steps.json` | The complete pipeline with MiniMax H3: describe, prompt, 2-stage sampling + latent upscale, H3 Face Refine (with Face Size Fade), Select Frames, RelayVSR / SeedVR2 / no upscale, datasheet. Sampling and Face Refine each have a `turbo` toggle (turbo LoRA, 8 steps / no LoRA, 20 steps). Its **Note: Model Links** lists every model and custom node it needs |
+| `ComfyUI-H3LookSheets-Singularity-v1.3.json` | Same pipeline with the Singularity v1.3 model: 6 steps with the Pika flex LoRA, latent upscale, then 1 step with the DMD turbo LoRA. Its **Note: Model Links** lists every model and custom node it needs |
 | `ComfyUI-H3LookSheets-Datasheet.json` | Datasheet only: **Datasheet Images** → **Datasheet Settings** → save, for images you already have |
 
 ---
